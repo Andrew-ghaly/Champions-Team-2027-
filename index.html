@@ -257,14 +257,14 @@ details.card>summary{list-style-position:inside}
 
     <!-- step 4 -->
     <div class="card" id="st-4" hidden>
-      <div><h2>Review and submit</h2><p class="muted small">Submit creates your plan file. Send it to your DM and Andrew by email or WhatsApp. If you change the plan later, submit again and send the new file.</p></div>
+      <div><h2>Review and submit</h2><p class="muted small">Submit sends your plan straight to Andrew and your DM (you need internet for this step only). If you change the plan later, submit again; the newest one counts.</p></div>
       <div id="review"></div>
       <div class="grid2">
         <div class="card" style="box-shadow:none"><h3>Your doctor mix vs the 2027 target</h3><p class="small muted">Bar = share of your doctor allocations. Black tick = the product's share of the 2027 line target (value).</p><div class="bars" id="mixBars"></div></div>
         <div class="card" style="box-shadow:none"><h3>Checks</h3><ul class="notes" id="checks"></ul></div>
       </div>
       <label class="f" for="repNote">Note to your DM (optional)<textarea id="repNote" placeholder="e.g. 6 IM doctors moved from Lelipel to D.Dep after the launch meeting"></textarea></label>
-      <div class="row"><button class="btn" data-goto="3" type="button">Back</button><button class="btn" id="saveDraft" type="button">Save on this device</button><span class="grow"></span><button class="btn primary" id="submit" type="button">Submit: create my plan file</button></div>
+      <div class="row"><button class="btn" data-goto="3" type="button">Back</button><button class="btn" id="saveDraft" type="button">Save on this device</button><span class="grow"></span><button class="btn primary" id="submit" type="button">Submit plan</button></div>
       <div id="submitMsg"></div>
     </div>
   </section>
@@ -855,18 +855,46 @@ async function sharePlan(f){
   catch (e) { if (e && e.name === 'AbortError') return true; }
   return false;
 }
+const FORM_POST = 'https://docs.google.com/forms/d/e/1FAIpQLSdor6Dhh-qelzIuKovxf1OOSUTydoNJX9mSM9Xu9W5fbPCqcA/formResponse';
+const F_REP = 'entry.998639850', F_PLAN = 'entry.1054610353';
+async function packPlan(doc){
+  const slim = Object.assign({}, doc); delete slim.asg;
+  const json = JSON.stringify(slim);
+  try {
+    if (typeof CompressionStream === 'function'){
+      const buf = await new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+      let bin = ''; const u = new Uint8Array(buf); for (let k = 0; k < u.length; k += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(k, k + 0x8000));
+      return 'gz:' + btoa(bin);
+    }
+  } catch (e) {}
+  return 'js:' + json;
+}
+async function sendPlan(doc){
+  const R = roiAgg(doc.doctors); const c = calc(doc);
+  const summary = `${doc.rep} | DM ${doc.dm} | ${c.named} of ${c.drs} doctors with a product | objective EGP ${fmt(R.val)} | activity cost EGP ${fmt(R.cost)} | ${R.val ? (R.cost / R.val * 100).toFixed(1) : '0'}% | ${new Date(doc.submittedAt).toLocaleString('en-GB')}`;
+  const fd = new FormData(); fd.append(F_REP, summary); fd.append(F_PLAN, await packPlan(doc));
+  await fetch(FORM_POST, {method: 'POST', mode: 'no-cors', body: fd});
+}
 if (OFFLINE) $('submit').addEventListener('click', () => {
   if (hasBlocking(cur)) return;
-  saveNow('submit').then((doc) => {
-    const f = planFile(doc); downloadPlan(f);
-    const canShare = !!(navigator.canShare && (() => { try { return navigator.canShare({files: [new File([f.blob], f.name, {type: 'application/json'})]}); } catch { return false; } })());
-    $('submitMsg').innerHTML = `<div class="banner ok" style="flex-direction:column;align-items:flex-start"><div><b>Your plan file is ready:</b> <span id="fname"></span></div>
-      <div>Send this file to your DM and to Andrew by email or WhatsApp. Your plan is only received when the file arrives.</div>
-      <div class="row">${canShare ? '<button class="btn primary" type="button" id="shareBtn">Send the file (WhatsApp, email…)</button>' : ''}<button class="btn" type="button" id="dlBtn">Download the file again</button></div>
-      <div class="small muted">On a computer the file is in your Downloads folder. On a phone, look in Files → Downloads.</div></div>`;
-    $('fname').textContent = f.name;
+  const btn = $('submit'); btn.disabled = true; btn.textContent = 'Sending…';
+  $('submitMsg').innerHTML = '<div class="banner info">Sending your plan…</div>';
+  saveNow('submit').then(async (doc) => {
+    const f = planFile(doc);
+    try {
+      await sendPlan(doc);
+      doc.sent = true; doc.sentAt = new Date().toISOString(); plans[doc.repId] = doc; try { localStorage.setItem(LS + doc.repId, JSON.stringify(doc)); } catch {}
+      $('submitMsg').innerHTML = `<div class="banner ok" style="flex-direction:column;align-items:flex-start"><div style="font-size:15px"><b>✓ Your plan was sent to Andrew and your DM.</b></div>
+        <div>Sent ${esc(new Date().toLocaleString('en-GB', {day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'}))}. If you change something, press Submit again; the newest plan counts.</div>
+        <div class="small muted">Backup copy: <button class="btn ghost" type="button" id="dlBtn">download my plan file</button></div></div>`;
+      toast('Plan sent');
+    } catch (e) {
+      $('submitMsg').innerHTML = `<div class="banner bad" style="flex-direction:column;align-items:flex-start"><div><b>Your plan could not be sent.</b> Check your internet connection and press Submit again.</div>
+        <div>Your work is kept on this device. If sending keeps failing, download your plan file and send it to Andrew on WhatsApp.</div>
+        <div class="row"><button class="btn" type="button" id="dlBtn">Download my plan file</button></div></div>`;
+    }
     $('dlBtn').onclick = () => downloadPlan(f);
-    if ($('shareBtn')) $('shareBtn').onclick = () => sharePlan(f).then(ok => { if (!ok) toast('Sharing is not available here. Use Download and attach the file.'); });
+    btn.textContent = 'Submit plan'; btn.disabled = false;
     renderCtx();
   });
 });
@@ -980,7 +1008,7 @@ if (OFFLINE){
 fillSelects(); renderGuide(); route();
 if (OFFLINE){
   const banner = $('connBanner'); banner.hidden = false; banner.className = 'banner info';
-  banner.textContent = 'Works without internet or a Claude account. Your work is kept in this browser on this device. When you finish, Submit creates a plan file: send it to your DM and Andrew.';
+  banner.textContent = 'No account needed. Your work is saved on this phone or computer as you go. When you finish, press Submit plan on the last step and your plan goes straight to Andrew and your DM.';
   $('openPlan').addEventListener('change', async (e) => {
     const f = e.target.files && e.target.files[0]; if (!f) return;
     try { const doc = JSON.parse(await f.text());
